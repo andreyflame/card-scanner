@@ -70,10 +70,13 @@ def score_ocr_result(text):
         return 0
     
     score = 0
+    debug_info = {}
     
     # Find emails (very high value)
     emails = re.findall(r'\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b', text)
-    score += len(emails) * 100
+    email_score = len(emails) * 100
+    score += email_score
+    debug_info['emails'] = (len(emails), email_score)
     
     # Find phone numbers (high value)
     phone_regex = r'''
@@ -89,7 +92,9 @@ def score_ocr_result(text):
         digits = re.sub(r'\D', '', p)
         if len(digits) >= 7:
             valid_phones.append(p)
-    score += len(valid_phones) * 50
+    phone_score = len(valid_phones) * 50
+    score += phone_score
+    debug_info['phones'] = (len(valid_phones), phone_score)
     
     # Count meaningful text lines (names, titles, etc.)
     lines = [line.strip() for line in text.split('\n') if line.strip()]
@@ -98,21 +103,28 @@ def score_ocr_result(text):
         # Lines with letters and reasonable length
         if any(c.isalpha() for c in line) and 3 <= len(line) <= 100:
             meaningful_lines += 1
-    score += meaningful_lines * 5
+    line_score = meaningful_lines * 5
+    score += line_score
+    debug_info['lines'] = (meaningful_lines, line_score)
     
     # Count alphabetic characters (both Latin and Cyrillic)
     latin_count = sum(1 for c in text if 'a' <= c.lower() <= 'z')
     cyrillic_count = sum(1 for c in text if 'а' <= c.lower() <= 'я' or c in 'ёЁ')
     
-    score += latin_count * 0.3
-    score += cyrillic_count * 0.4  # Slightly higher weight for Cyrillic (often names)
+    latin_score = latin_count * 0.3
+    cyrillic_score = cyrillic_count * 0.8  # Much higher weight - Cyrillic names are critical!
+    score += latin_score + cyrillic_score
+    debug_info['chars'] = f"L:{latin_count}({latin_score:.1f}) C:{cyrillic_count}({cyrillic_score:.1f})"
     
     # Bonus for having Cyrillic names (important for Russian cards)
     cyrillic_lines = [line for line in lines if any('а' <= c.lower() <= 'я' or c in 'ёЁ' for c in line)]
-    score += len(cyrillic_lines) * 10
+    cyrillic_line_score = len(cyrillic_lines) * 20  # Doubled from 10
+    score += cyrillic_line_score
+    debug_info['cyrillic_lines'] = (len(cyrillic_lines), cyrillic_line_score)
     
     # Penalty for excessive junk characters
     total_chars = len(text)
+    junk_penalty = 1.0
     if total_chars > 0:
         # Count really weird characters (not alphanumeric, space, or common punctuation)
         common_chars = set('.,;:!?-()/@+\n ')
@@ -120,21 +132,32 @@ def score_ocr_result(text):
         junk_ratio = junk_count / total_chars
         
         if junk_ratio > 0.2:  # More than 20% junk
-            score *= 0.6
+            junk_penalty = 0.6
+            debug_info['junk_penalty'] = f"{junk_ratio:.1%} -> x{junk_penalty}"
     
     # Bonus for having both name-like content and contact info
     has_contact = len(emails) > 0 or len(valid_phones) > 0
     # Check for name-like content (2-3 words with capitals)
     has_name_like = any(line for line in lines if len(line.split()) in [2, 3] and any(c.isupper() for c in line))
     
+    contact_bonus = 1.0
     if has_contact and has_name_like:
-        score *= 1.3
+        contact_bonus = 1.3
+        debug_info['contact_bonus'] = 'x1.3'
     
     # Big bonus if we have both Latin and Cyrillic (mixed language cards)
+    mixed_bonus = 1.0
     if latin_count > 10 and cyrillic_count > 10:
-        score *= 1.2
+        mixed_bonus = 1.2
+        debug_info['mixed_bonus'] = 'x1.2'
     
-    return score
+    final_score = score * junk_penalty * contact_bonus * mixed_bonus
+    
+    # Print debug info
+    print(f"  Details: emails={debug_info.get('emails', (0,0))}, phones={debug_info.get('phones', (0,0))}, "
+          f"{debug_info.get('chars', '')}, cyr_lines={debug_info.get('cyrillic_lines', (0,0))}")
+    
+    return final_score
 
 
 def parse_contact_info(text):
