@@ -19,22 +19,123 @@ def extract_text(image_path):
     """
     Extract raw text from business card image using OCR
     Supports both Latin and Cyrillic (Russian) text
+    Tries multiple PSM modes and returns the best result
     """
     try:
         img = Image.open(image_path)
         
         # Try different PSM (Page Segmentation Mode) values
-        # PSM 3 = Fully automatic page segmentation (default)
-        # PSM 6 = Assume uniform block of text
-        # PSM 11 = Sparse text, find as much as possible
+        psm_modes = [
+            11,  # Sparse text - good for scattered layouts
+            3,   # Fully automatic - good for structured cards
+            6,   # Uniform block - good for dense text
+        ]
         
-        custom_config = r'--oem 3 --psm 11'
-        text = pytesseract.image_to_string(img, lang='eng+rus', config=custom_config)
+        results = []
         
-        return text
+        for psm in psm_modes:
+            try:
+                config = f'--oem 3 --psm {psm}'
+                text = pytesseract.image_to_string(img, lang='eng+rus', config=config)
+                
+                # Score the result
+                score = score_ocr_result(text)
+                results.append((text, score, psm))
+                
+                print(f"PSM {psm}: score={score:.1f}, chars={len(text)}")
+            except Exception as e:
+                print(f"PSM {psm} failed: {e}")
+                continue
+        
+        if not results:
+            return ""
+        
+        # Return the text with highest score
+        best_result = max(results, key=lambda x: x[1])
+        print(f"✓ Selected PSM {best_result[2]} (score: {best_result[1]:.1f})")
+        
+        return best_result[0]
+        
     except Exception as e:
         print(f"Error reading image: {e}")
         return None
+
+
+def score_ocr_result(text):
+    """
+    Score OCR result based on useful content
+    Higher score = better result
+    """
+    if not text or not text.strip():
+        return 0
+    
+    score = 0
+    
+    # Find emails (very high value)
+    emails = re.findall(r'\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Z|a-z]{2,}\b', text)
+    score += len(emails) * 100
+    
+    # Find phone numbers (high value)
+    phone_regex = r'''
+        (?:
+            (?:\+\d{1,3}[\s\-\.]?)?
+            (?:\(?\d{1,4}\)?[\s\-\.]?)?
+            (?:\d{1,4}[\s\-\.]?){2,4}
+        )
+    '''
+    phones = re.findall(phone_regex, text, re.VERBOSE)
+    valid_phones = []
+    for p in phones:
+        digits = re.sub(r'\D', '', p)
+        if len(digits) >= 7:
+            valid_phones.append(p)
+    score += len(valid_phones) * 50
+    
+    # Count meaningful text lines (names, titles, etc.)
+    lines = [line.strip() for line in text.split('\n') if line.strip()]
+    meaningful_lines = 0
+    for line in lines:
+        # Lines with letters and reasonable length
+        if any(c.isalpha() for c in line) and 3 <= len(line) <= 100:
+            meaningful_lines += 1
+    score += meaningful_lines * 5
+    
+    # Count alphabetic characters (both Latin and Cyrillic)
+    latin_count = sum(1 for c in text if 'a' <= c.lower() <= 'z')
+    cyrillic_count = sum(1 for c in text if 'а' <= c.lower() <= 'я' or c in 'ёЁ')
+    
+    score += latin_count * 0.3
+    score += cyrillic_count * 0.4  # Slightly higher weight for Cyrillic (often names)
+    
+    # Bonus for having Cyrillic names (important for Russian cards)
+    cyrillic_lines = [line for line in lines if any('а' <= c.lower() <= 'я' or c in 'ёЁ' for c in line)]
+    score += len(cyrillic_lines) * 10
+    
+    # Penalty for excessive junk characters
+    total_chars = len(text)
+    if total_chars > 0:
+        # Count really weird characters (not alphanumeric, space, or common punctuation)
+        common_chars = set('.,;:!?-()/@+\n ')
+        junk_count = sum(1 for c in text if not c.isalnum() and c not in common_chars)
+        junk_ratio = junk_count / total_chars
+        
+        if junk_ratio > 0.2:  # More than 20% junk
+            score *= 0.6
+    
+    # Bonus for having both name-like content and contact info
+    has_contact = len(emails) > 0 or len(valid_phones) > 0
+    # Check for name-like content (2-3 words with capitals)
+    has_name_like = any(line for line in lines if len(line.split()) in [2, 3] and any(c.isupper() for c in line))
+    
+    if has_contact and has_name_like:
+        score *= 1.3
+    
+    # Big bonus if we have both Latin and Cyrillic (mixed language cards)
+    if latin_count > 10 and cyrillic_count > 10:
+        score *= 1.2
+    
+    return score
+
 
 def parse_contact_info(text):
     """
