@@ -1,0 +1,4 @@
+pytesseract
+Pillow
+vobject
+opencv-python
